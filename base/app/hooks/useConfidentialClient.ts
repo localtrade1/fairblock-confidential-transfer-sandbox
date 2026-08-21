@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from "react";
+import { useMemo } from "react";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
 import { ethers } from "ethers";
 import { ConfidentialTransferClient } from "@fairblock/stabletrust";
-import { parseError, AppError } from "../utils/errorParser";
+import { parseError } from "../utils/errorParser";
 import { getRpcUrl } from "../actions/rpc";
 import { sendFaucet } from "../actions/faucet";
 
@@ -35,7 +36,7 @@ export function useConfidentialClient() {
   const { authenticated, user } = usePrivy();
   const { wallets } = useWallets();
   const [config, setConfig] = useState<ConfidentialConfig>(DEFAULT_CONFIG);
-  const [client, setClient] = useState<ConfidentialTransferClient | null>(null);
+
   const [signer, setSigner] = useState<ethers.Signer | null>(null);
   const [userKeys, setUserKeys] = useState<{
     publicKey: string;
@@ -95,12 +96,12 @@ export function useConfidentialClient() {
     fetchTokenDetails();
   }, [config.tokenAddress, config.rpcUrl]);
 
-  useEffect(() => {
+  const client = useMemo(() => {
     try {
-      const c = new ConfidentialTransferClient(config.rpcUrl, config.chainId);
-      setClient(c);
+      return new ConfidentialTransferClient(config.rpcUrl, config.chainId);
     } catch (err) {
       console.error("Failed to initialize client", err);
+      return null;
     }
   }, [config.rpcUrl, config.chainId]);
 
@@ -198,7 +199,7 @@ export function useConfidentialClient() {
       setUserKeys(keys);
       return keys;
     } catch (err) {
-      const errorMessage = parseError(err as AppError);
+      const errorMessage = parseError(err);
       setError(errorMessage);
       console.error(err);
       throw err;
@@ -323,7 +324,7 @@ export function useConfidentialClient() {
         setLastTxHash(receipt.hash);
         return { hash: receipt.hash };
       } catch (err) {
-        const errorMessage = parseError(err as AppError);
+        const errorMessage = parseError(err);
         setError(errorMessage);
         throw err;
       } finally {
@@ -351,7 +352,7 @@ export function useConfidentialClient() {
         setLastTxHash(receipt.hash);
         return { hash: receipt.hash };
       } catch (err) {
-        const errorMessage = parseError(err as AppError);
+        const errorMessage = parseError(err);
         setError(errorMessage);
         throw err;
       } finally {
@@ -378,7 +379,7 @@ export function useConfidentialClient() {
         setLastTxHash(receipt.hash);
         return { hash: receipt.hash };
       } catch (err) {
-        const errorMessage = parseError(err as AppError);
+        const errorMessage = parseError(err);
         setError(errorMessage);
         throw err;
       } finally {
@@ -401,7 +402,7 @@ export function useConfidentialClient() {
       setTimeout(() => fetchBalancesRef.current(true), 2000);
       return result;
     } catch (err) {
-      const errorMessage = parseError(err as AppError);
+      const errorMessage = parseError(err);
       setError(errorMessage);
       throw err;
     } finally {

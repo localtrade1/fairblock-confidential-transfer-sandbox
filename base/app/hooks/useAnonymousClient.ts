@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
 import { ethers } from "ethers";
 import { AnonymousTransferClient } from "@fairblock/stabletrust";
-import { parseError, AppError } from "../utils/errorParser";
+import { parseError } from "../utils/errorParser";
 import { getRpcUrl } from "../actions/rpc";
 import { sendFaucet } from "../actions/faucet";
 
@@ -31,6 +31,45 @@ const DEFAULT_CONFIG: AnonymousConfig = {
 const ACCOUNT_ID_KEY = (address: string) =>
   `anon_account_${address.toLowerCase()}_${CHAIN_ID}`;
 
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) || "Unknown error";
+  } catch {
+    return "Unknown error";
+  }
+}
+
+type RelayResult = {
+  request_id?: string;
+  tx_hash?: string;
+  [key: string]: unknown;
+};
+
+type BrowserAnonymousClient = Omit<
+  AnonymousTransferClient,
+  "deposit" | "depositFees"
+> & {
+  getAnonymousInlineTransferFee(): Promise<bigint>;
+  ensureAnonymousAccount(
+    signer: ethers.Signer,
+    accountId: string,
+    publicKey: string,
+  ): Promise<unknown>;
+  deposit(
+    signer: ethers.Signer,
+    accountId: string,
+    tokenAddress: string,
+    amount: bigint | string | number,
+  ): Promise<RelayResult>;
+  depositFees(
+    signer: ethers.Signer,
+    accountId: string,
+    amount: bigint | string | number,
+  ): Promise<RelayResult>;
+};
+
 // JsonRpcSigner (and NonceManager wrapping it) throws UNSUPPORTED_OPERATION when
 // the SDK calls signer.connect(provider) internally. This proxy makes connect() a
 // safe no-op that returns the same signer, which is already bound to the wallet.
@@ -48,14 +87,14 @@ export function useAnonymousClient() {
   const { authenticated } = usePrivy();
   const { wallets } = useWallets();
   const [config, setConfig] = useState<AnonymousConfig>(DEFAULT_CONFIG);
-  const client = useMemo<AnonymousTransferClient | null>(() => {
+  const client = useMemo<BrowserAnonymousClient | null>(() => {
     if (!FAIRYCLOAK_URL) return null;
     try {
       return new AnonymousTransferClient({
         fairycloakUrl: FAIRYCLOAK_URL,
         chainId: config.chainId,
         rpcUrl: config.rpcUrl,
-      });
+      }) as unknown as BrowserAnonymousClient;
     } catch (err) {
       console.error("Failed to initialize anonymous client", err);
       return null;
@@ -97,7 +136,9 @@ export function useAnonymousClient() {
         if (res.success && res.rpcUrl) {
           setConfig((prev) => ({ ...prev, rpcUrl: res.rpcUrl }));
         }
-      } catch {}
+      } catch (error) {
+        console.warn("Failed to resolve the RPC URL", errorMessage(error));
+      }
     }
     initRpc();
   }, []);
@@ -115,12 +156,20 @@ export function useAnonymousClient() {
           provider,
         );
         const [sym, dec] = await Promise.all([
-          tokenContract.symbol().catch(() => "TKN"),
-          tokenContract.decimals().catch(() => 6),
+          tokenContract.symbol().catch((error: unknown) => {
+            console.warn("Failed to read token symbol", errorMessage(error));
+            return "TKN";
+          }),
+          tokenContract.decimals().catch((error: unknown) => {
+            console.warn("Failed to read token decimals", errorMessage(error));
+            return 6;
+          }),
         ]);
         setTokenSymbol(sym);
         setTokenDecimals(Number(dec));
-      } catch {}
+      } catch (error) {
+        console.warn("Failed to load token metadata", errorMessage(error));
+      }
     }
     fetchTokenDetails();
   }, [config.rpcUrl, config.tokenAddress]);
@@ -136,7 +185,7 @@ export function useAnonymousClient() {
           (w) =>
             w.walletClientType === "privy" || w.walletClientType === "privy-v2",
         );
-        let wallet = embedded ?? wallets[0];
+        const wallet = embedded ?? wallets[0];
         const walletAddress = wallet.address.toLowerCase();
         if (signerAddressRef.current === walletAddress) return;
         if (signerPending.current) return;
@@ -156,7 +205,7 @@ export function useAnonymousClient() {
           if (cancelled) return;
           signerAddressRef.current = null;
           setSigner(null);
-          setError(`Wallet setup failed: ${(err as Error).message}`);
+          setError(`Wallet setup failed: ${errorMessage(err)}`);
         } finally {
           signerPending.current = false;
         }
@@ -181,24 +230,32 @@ export function useAnonymousClient() {
         const address = await signer!.getAddress();
         const saved = localStorage.getItem(ACCOUNT_ID_KEY(address));
         if (saved) setAccountId(saved);
-      } catch {}
+      } catch (error) {
+        console.warn("Failed to load the saved anonymous account", errorMessage(error));
+      }
     }
     loadSavedAccount();
   }, [signer]);
 
   // Re-derive keys whenever accountId changes
   useEffect(() => {
-    if (!client || !signer || !accountId) return;
+    const activeClient = client;
+    const activeSigner = signer;
+    const activeAccountId = accountId;
+    if (!activeClient || !activeSigner || !activeAccountId) return;
+    const rederiveClient = activeClient;
+    const rederiveSigner = activeSigner;
+    const rederiveAccountId = activeAccountId;
+
     async function rederiveKeys() {
       try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const keys = await client!.deriveAnonymousKeys(
-          signer as any,
-          accountId!,
+        const keys = await rederiveClient.deriveAnonymousKeys(
+          rederiveSigner,
+          rederiveAccountId,
         );
         setAnonymousKeys(keys);
       } catch (err) {
-        console.warn("Failed to re-derive anonymous keys", err);
+        console.warn("Failed to re-derive anonymous keys", errorMessage(err));
       }
     }
     rederiveKeys();
@@ -206,14 +263,17 @@ export function useAnonymousClient() {
 
   const fetchBalances = useCallback(
     async (silent = false) => {
-      if (!signer) return;
+      const activeSigner = signer;
+      const activeClient = client;
+      const activeAccountId = accountId;
+      if (!activeSigner) return;
       if (isFetching.current) return;
       isFetching.current = true;
       if (!silent) setLoading(true);
       try {
-        const address = await signer.getAddress();
+        const address = await activeSigner.getAddress();
         const provider =
-          signer.provider || new ethers.JsonRpcProvider(config.rpcUrl);
+          activeSigner.provider || new ethers.JsonRpcProvider(config.rpcUrl);
 
         const nativeBal = await provider.getBalance(address);
         setNativeBalance(ethers.formatEther(nativeBal));
@@ -226,12 +286,14 @@ export function useAnonymousClient() {
         try {
           const pubBal = await erc20.balanceOf(address);
           setPublicBalance(ethers.formatUnits(pubBal, tokenDecimals));
-        } catch {}
+        } catch (error) {
+          console.warn("Failed to read the public token balance", errorMessage(error));
+        }
 
-        if (client && accountId && anonymousKeys) {
+        if (activeClient && activeAccountId && anonymousKeys) {
           try {
-            const bal = await client.getBalance(
-              accountId,
+            const bal = await activeClient.getBalance(
+              activeAccountId,
               config.tokenAddress,
               anonymousKeys.privateKey,
             );
@@ -240,18 +302,22 @@ export function useAnonymousClient() {
               pending: bal.pending,
               amount: bal.amount,
             });
-          } catch {}
+          } catch (error) {
+            console.warn("Failed to read the anonymous balance", errorMessage(error));
+          }
 
           try {
-            const feeTokenAddr = await client.getFeeToken();
+            const feeTokenAddr = await activeClient.getFeeToken();
             setFeeToken(feeTokenAddr);
             const [feeBal, fee] = await Promise.all([
-              client.getPrepaidFeeBalance(accountId, feeTokenAddr),
-              client.getFeeAmount(),
+              activeClient.getPrepaidFeeBalance(activeAccountId, feeTokenAddr),
+              activeClient.getAnonymousInlineTransferFee(),
             ]);
             setPrepaidFeeBalance(feeBal);
             setFeeAmount(fee);
-          } catch {}
+          } catch (error) {
+            console.warn("Failed to read the prepaid fee balance", errorMessage(error));
+          }
         }
       } catch (err) {
         console.error("Error fetching anonymous balances:", err);
@@ -284,26 +350,21 @@ export function useAnonymousClient() {
 
   const setupAccount = useCallback(
     async (id: string) => {
-      if (!client || !signer) throw new Error("Client or signer not ready");
+      const activeClient = client;
+      const activeSigner = signer;
+      if (!activeClient || !activeSigner) throw new Error("Client or signer not ready");
       setLoading(true);
       setError(null);
       try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const keys = await client.deriveAnonymousKeys(signer as any, id);
-        // ensureAnonymousAccount exists at runtime but is missing from the .d.ts
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await (client as any).ensureAnonymousAccount(
-          signer as any,
-          id,
-          keys.publicKey,
-        );
+        const keys = await activeClient.deriveAnonymousKeys(activeSigner, id);
+        await activeClient.ensureAnonymousAccount(activeSigner, id, keys.publicKey);
         setAnonymousKeys(keys);
         setAccountId(id);
-        const address = await signer.getAddress();
+        const address = await activeSigner.getAddress();
         localStorage.setItem(ACCOUNT_ID_KEY(address), id);
         setTimeout(() => fetchBalancesRef.current(true), 2000);
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -318,7 +379,9 @@ export function useAnonymousClient() {
     try {
       const address = await signer.getAddress();
       localStorage.removeItem(ACCOUNT_ID_KEY(address));
-    } catch {}
+    } catch (error) {
+      console.warn("Failed to clear the saved anonymous account", errorMessage(error));
+    }
     setAccountId(null);
     setAnonymousKeys(null);
     setAnonymousBalance({ available: 0, pending: 0, amount: 0 });
@@ -327,16 +390,18 @@ export function useAnonymousClient() {
 
   const anonymousDeposit = useCallback(
     async (amount: string) => {
-      if (!client || !signer || !accountId)
+      const activeClient = client;
+      const activeSigner = signer;
+      const activeAccountId = accountId;
+      if (!activeClient || !activeSigner || !activeAccountId)
         throw new Error("Not ready account not set up");
       setLoading(true);
       setError(null);
       try {
         const amountWei = ethers.parseUnits(amount, tokenDecimals);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const result = await client.deposit(
-          signer as any,
-          accountId,
+        const result = await activeClient.deposit(
+          activeSigner,
+          activeAccountId,
           config.tokenAddress,
           amountWei,
         );
@@ -345,7 +410,7 @@ export function useAnonymousClient() {
         setLastTxHash(hash || null);
         return { hash: hash || "" };
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -375,7 +440,7 @@ export function useAnonymousClient() {
         fetchBalancesRef.current(true);
         return { hash: hash || "" };
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -412,7 +477,7 @@ export function useAnonymousClient() {
         fetchBalancesRef.current(true);
         return { hash: hash || "" };
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -449,7 +514,7 @@ export function useAnonymousClient() {
         fetchBalancesRef.current(true);
         return { hash: hash || "" };
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -468,15 +533,18 @@ export function useAnonymousClient() {
 
   const topUpFees = useCallback(
     async (amount: string) => {
-      if (!client || !signer || !accountId) throw new Error("Not ready");
+      const activeClient = client;
+      const activeSigner = signer;
+      const activeAccountId = accountId;
+      if (!activeClient || !activeSigner || !activeAccountId)
+        throw new Error("Not ready");
       setLoading(true);
       setError(null);
       try {
         const amountWei = ethers.parseUnits(amount, tokenDecimals);
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const result = await client.depositFees(
-          signer as any,
-          accountId,
+        const result = await activeClient.depositFees(
+          activeSigner,
+          activeAccountId,
           amountWei,
         );
         const hash = result.tx_hash || result.request_id;
@@ -484,7 +552,7 @@ export function useAnonymousClient() {
         setLastTxHash(hash || null);
         return { hash: hash || "" };
       } catch (err) {
-        const msg = parseError(err as AppError);
+        const msg = parseError(err);
         setError(msg);
         throw err;
       } finally {
@@ -506,7 +574,7 @@ export function useAnonymousClient() {
       setTimeout(() => fetchBalancesRef.current(true), 2000);
       return result;
     } catch (err) {
-      const msg = parseError(err as AppError);
+      const msg = parseError(err);
       setError(msg);
       throw err;
     } finally {

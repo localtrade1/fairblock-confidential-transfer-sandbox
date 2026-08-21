@@ -71,7 +71,12 @@ export default function AnonymousOnboarding({
     try {
       await handleFaucetRequest();
       nextStep();
-    } catch {}
+    } catch (error) {
+      console.error("Failed to claim testnet tokens", error);
+      toast.error("Token claim failed", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const validateAccountId = (id: string) => {

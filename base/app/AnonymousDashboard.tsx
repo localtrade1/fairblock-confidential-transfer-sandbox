@@ -12,7 +12,7 @@ import {
   AlertCircle,
   RefreshCw,
 } from "lucide-react";
-import { AppError, parseError } from "./utils/errorParser";
+import { parseError } from "./utils/errorParser";
 
 const ACCOUNT_ID_REGEX = /^[a-zA-Z0-9]{1,20}$/;
 
@@ -114,7 +114,7 @@ export default function AnonymousDashboard() {
         setFeeTopUpOverride("");
       }
     } catch (err) {
-      const errorMessage = parseError(err as AppError);
+      const errorMessage = parseError(err);
       toast.error(`${actionName} Failed`, { description: errorMessage });
     } finally {
       setIsHandlingTx(false);
@@ -140,7 +140,7 @@ export default function AnonymousDashboard() {
         duration: 5000,
       });
     } catch (err) {
-      const errorMessage = parseError(err as AppError);
+      const errorMessage = parseError(err);
       toast.error("Faucet Failed", { description: errorMessage });
     } finally {
       setFaucetLoading(false);
@@ -167,7 +167,9 @@ export default function AnonymousDashboard() {
       await setupAccount(accountIdInput);
       toast.success(`Account "${accountIdInput}" is ready!`);
     } catch (e) {
-      toast.error("Setup failed", { description: (e as Error).message });
+      toast.error("Setup failed", {
+        description: e instanceof Error ? e.message : String(e),
+      });
     } finally {
       setIsHandlingTx(false);
     }

@@ -21,7 +21,7 @@ function unwrapSdkPrefix(msg: string): string {
   return msg;
 }
 
-export function parseError(error: AppError): string {
+export function parseError(error: unknown): string {
   if (!error) return "Something went wrong. Please try again.";
 
   const raw =
@@ -30,9 +30,10 @@ export function parseError(error: AppError): string {
       : error instanceof Error
         ? error.message
         : typeof error === "object" &&
+            error !== null &&
             typeof (error as TransactionError).message === "string"
           ? String((error as TransactionError).message)
-          : JSON.stringify(error);
+          : JSON.stringify(error) || String(error);
 
   const msg = unwrapSdkPrefix(raw);
 
